@@ -224,6 +224,13 @@ static PowerLPF3_LfclkQualFxn PowerLPF3_lfclkQualFxn = NULL;
  */
 static bool PowerCC23X1_hfxtCompEnabled = false;
 
+/* Tracks whether the PowerLPF3_HFXT_AVAILABLE event has already occurred.
+ * This handles the race condition where HFXT settles and posts the
+ * notification before any client has registered for it (e.g. Power_init()
+ * starts HFXT at POST_KERNEL while a client registers at APPLICATION).
+ */
+static bool PowerCC23X1_hfxtAvailable = false;
+
 /* Configuration for polling-based HFXT temperature compensation */
 static PowerCC23X1_hfxtConfig PowerCC23X1_hfxtCompConfig;
 
@@ -628,6 +635,15 @@ int_fast16_t Power_registerNotify(Power_NotifyObj *notifyObj,
          * Power_NotifyObj.
          */
         List_put(&notifyList, (List_Elem *)notifyObj);
+
+        /* If HFXT is already available and this client registered for
+         * PowerLPF3_HFXT_AVAILABLE, invoke the callback immediately to handle
+         * the race where the event occurred before registration.
+         */
+        if (PowerCC23X1_hfxtAvailable && (eventTypes & PowerLPF3_HFXT_AVAILABLE))
+        {
+            notifyFxn(PowerLPF3_HFXT_AVAILABLE, 0, clientArg);
+        }
     }
 
     return status;
@@ -1599,6 +1615,12 @@ static void PowerCC23X1_oscillatorISR(uintptr_t arg)
             /* Allow standby again now that HFXT has finished starting */
             Power_releaseConstraint(PowerLPF3_DISALLOW_STANDBY);
         }
+
+        /* Mark HFXT as available so late registrants get notified immediately.
+         * This handles the race where HFXT settles before any client registers
+         * for PowerLPF3_HFXT_AVAILABLE.
+         */
+        PowerCC23X1_hfxtAvailable = true;
     }
 
     if ((maskedStatus & (CKMD_MIS_XBHFFAULT_M | CKMD_MIS_TRACKREFLOSS_M)) != 0U)
@@ -2388,6 +2410,9 @@ static void PowerCC23X1_initialHfxtAmpCompClockCb(uintptr_t searchDone)
 
         /* Allow standby again now that the optimal IREF value has been found */
         Power_releaseConstraint(PowerLPF3_DISALLOW_STANDBY);
+
+        /* Mark HFXT as available so late registrants get notified immediately */
+        PowerCC23X1_hfxtAvailable = true;
     }
 }
 
